@@ -3,10 +3,10 @@ import {API, Characteristic, DynamicPlatformPlugin, Logger, PlatformAccessory, P
 import {isIPv4} from 'net';
 
 import {ConnectorAccessory} from './connectorAccessory';
-import {doDiscovery, identifyTdbuDevices, removeStaleAccessories} from './connectorhub/connector-device-discovery';
+import {doDiscovery, identifyTdbuDevices} from './connectorhub/connector-device-discovery';
 import {ReadDeviceAck} from './connectorhub/connector-hub-api';
 import {kMulticastIp, kNetworkSettings} from './connectorhub/connector-hub-constants';
-import {ExtendedDeviceInfo, makeDeviceName, spliceIndexOf, TDBUType} from './connectorhub/connector-hub-helpers';
+import {ExtendedDeviceInfo, extractHubMac, makeDeviceName, spliceIndexOf, TDBUType} from './connectorhub/connector-hub-helpers';
 import {PLATFORM_NAME, PLUGIN_NAME} from './settings';
 import {Log} from './util/log';
 
@@ -25,8 +25,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
   // This array records the handlers which wrap each accessory.
   private readonly accessoryHandlers: ConnectorAccessory[] = [];
 
-  // This array records which hubs have been scanned for devices.
-  private readonly scannedHubs: string[] = [];
+  private readonly missing = new Set<string>();
 
   constructor(
       private readonly logger: Logger,
@@ -118,20 +117,25 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  // The list of hubs that have been successfully scanned during discovery.
-  private hubIpsScanned: string[] = [];
-
-  public async onDiscoveryCompleteForHub(hubIp: string) {
-    // Add this hub to the list of hubs we've scanned.
-    this.hubIpsScanned.push(hubIp);
-    // Don't try to remove stale devices until we have heard from evey hub.
-    if (!this.config.hubIps.every(ip => this.hubIpsScanned.includes(ip))) {
-      return;
+  // Require two successful lists from the owning hub before removing an accessory.
+  public reconcileHub(mac: string, ip: string, token: string, devices: string[]) {
+    const accessories = [...this.cachedAccessories, ...this.accessoryHandlers.map(h => h.accessory)];
+    for (const accessory of accessories) {
+      const info = accessory.context.device as ExtendedDeviceInfo;
+      if (extractHubMac(info.mac) !== mac) {
+ continue;
+}
+      if (devices.includes(info.mac)) {
+        this.missing.delete(accessory.UUID);
+        const handler = this.accessoryHandlers.find(h => h.accessory === accessory);
+        handler?.updateEndpoint(ip, token);
+      } else if (this.missing.has(accessory.UUID)) {
+        this.missing.delete(accessory.UUID);
+        this.unregisterDevice(accessory);
+      } else {
+        this.missing.add(accessory.UUID);
+      }
     }
-    Log.debug('Checking for stale cached accessories...');
-    removeStaleAccessories(this.cachedAccessories, this);
-    // Clear the list of scanned hubs for the next round of discovery.
-    this.hubIpsScanned = [];
   }
 
   /**
@@ -205,6 +209,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
   public unregisterDevice(accessory: PlatformAccessory) {
     // Unregister the specified accessory from the plugin.
     Log.info('Removing stale accessory:', accessory.displayName);
+    this.accessoryHandlers.find(h => h.accessory === accessory)?.stop();
     this.api.unregisterPlatformAccessories(
         PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     // Remove this cached or active accessory from the appropriate list.

@@ -53,8 +53,8 @@
       "default": 2
     },
     "retryDelayMs": {
-      "title": "Retry Delay",
-      "description": "Delay in milliseconds between retries",
+      "title": "Initial response timeout",
+      "description": "Time to wait for the first device reply, in milliseconds. Each retry adds one initial timeout.",
       "type": "integer",
       "required": true,
       "default": 250

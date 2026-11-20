@@ -30,7 +30,9 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
   private currentTargetPos = -1;
 
   // Handlers for the periodic refresh and active read timers.
-  private periodicRefreshTimer: NodeJS.Timer;
+  private periodicRefreshTimer?: NodeJS.Timeout;
+  private stopped = false;
+  private lastGoodAt = 0;
   private activeReadTimer: NodeJS.Timer;
 
   constructor(
@@ -56,9 +58,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
         this.accessory.addService(this.platform.Service.Battery);
 
     // Initialize the device state and set up a periodic refresh.
-    this.updateDeviceStatus();
-    this.periodicRefreshTimer = setInterval(
-        () => this.updateDeviceStatus(), kNetworkSettings.refreshIntervalMs);
+    void this.poll();
 
     // Set up a timer to indicate when we should perform active reads.
     this.activeReadTimer = setInterval(() => {
@@ -79,6 +79,39 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
         .getCharacteristic(this.platform.Characteristic.TargetPosition)
         .onGet(this.getTargetPosition.bind(this))
         .onSet(this.setTargetPosition.bind(this));
+  }
+
+  public updateEndpoint(ip: string, token: string) {
+    if (this.deviceInfo.hubIp === ip && this.deviceInfo.hubToken === token) {
+ return;
+}
+    this.deviceInfo.hubIp = ip;
+    this.deviceInfo.hubToken = token;
+    this.client = new ConnectorHubClient(this.platform.config, this.deviceInfo, ip, token);
+    this.platform.api.updatePlatformAccessories([this.accessory]);
+  }
+
+  public stop() {
+    this.stopped = true;
+    if (this.periodicRefreshTimer) {
+ clearTimeout(this.periodicRefreshTimer);
+}
+    clearInterval(this.activeReadTimer);
+  }
+
+  private async poll() {
+    try {
+      await this.updateDeviceStatus();
+    } catch (err) {
+      Log.error('Device refresh failed:', [this.accessory.displayName, String(err)]);
+    }
+    if (!this.stopped) {
+      this.periodicRefreshTimer = setTimeout(() => this.poll(), kNetworkSettings.refreshIntervalMs);
+    }
+  }
+
+  private hasRecentState() {
+    return this.currentState && Date.now() - this.lastGoodAt <= 3 * kNetworkSettings.refreshIntervalMs;
   }
 
   // Update the device information displayed in Homekit. Only called once.
@@ -124,30 +157,13 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
                                  ReadDeviceType.kPassive));
     this.performActiveRead = false;
 
-    // Check whether the response from the hub is valid.
-    if (newState && isInvalidAck(newState)) {
-      // Read reply with 'actionResult' implies the device has been removed.
-      if (newState.msgType === 'ReadDeviceAck' && newState.actionResult) {
-        Log.info('Stale device response received:', newState);
-        this.platform.unregisterDevice(this.accessory);
-        clearInterval(this.periodicRefreshTimer);
-        clearInterval(this.activeReadTimer);
-        return;
-      }
-      // Otherwise, we may have a write reply error due to invalid access token.
-      Log.error('Error received from hub. App key may be invalid:', newState);
-      return;
-    }
-
-    // Update the cached current and last-good copies of the device status.
-    this.lastState = (this.currentState || this.lastState);
-    this.currentState = newState;
-
-    // If we didn't hear back from the device, exit early.
-    if (!newState) {
+    if (this.stopped || !newState || isInvalidAck(newState)) {
       Log.debug('Periodic refresh failed:', this.accessory.displayName);
       return;
     }
+    const recovering = !this.hasRecentState();
+    this.lastState = this.currentState;
+    this.lastGoodAt = Date.now();
 
     // Log a debug message showing the new device state received from the hub.
     Log.debug(`Latest ${this.accessory.displayName} state:`, newState);
@@ -163,7 +179,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
     // We extract 'lastPos' as below because lastState will be undefined on the
     // first iteration, so we wish to force an update.
     const lastPos = (this.lastState?.data.currentPosition);
-    if (newState.data.currentPosition !== lastPos) {
+    if (recovering || newState.data.currentPosition !== lastPos) {
       // Log a message for the user to signify that the position has changed.
       const newPos = this.toHomekitPercent(newState.data.currentPosition);
       Log.info('Updating position:', [this.accessory.displayName, newPos]);
@@ -258,7 +274,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
 
   async getTargetPosition(): Promise<CharacteristicValue> {
     // If a target position hasn't been set yet, report a communication error.
-    if (this.currentTargetPos < 0) {
+    if (this.currentTargetPos < 0 || !this.hasRecentState()) {
       throw new this.platform.api.hap.HapStatusError(
           this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
@@ -274,7 +290,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
    * if the most recent attempt to contact the hub failed.
    */
   async getCurrentPosition(): Promise<CharacteristicValue> {
-    if (!this.currentState) {
+    if (!this.currentState || !this.hasRecentState()) {
       Log.debug('Failed to get position:', this.accessory.displayName);
       throw new this.platform.api.hap.HapStatusError(
           this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
@@ -304,7 +320,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
    */
   async getPositionState(): Promise<CharacteristicValue> {
     // If we don't know the current or target position, throw an exception.
-    if (this.currentTargetPos < 0 || !this.currentState) {
+    if (this.currentTargetPos < 0 || !this.currentState || !this.hasRecentState()) {
       throw new this.platform.api.hap.HapStatusError(
           this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }

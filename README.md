@@ -1,4 +1,15 @@
 
+
+This fork serializes requests per hub and gives queued controls priority.
+With the default 10-second refresh interval, HomeKit can use the last good
+position for up to 30 seconds after a successful read. A control still requires
+a valid hub acknowledgement. Discovery refreshes hub addresses and tokens,
+backs off after failures, and requires two device lists from the same hub to
+confirm removal. Accessory identifiers and the platform name are retained.
+
+Install the tagged fork with
+`npm install github:linanw/homebridge-connector-hub#v1.1.10-linanw.1`.
+
 # Homebridge Blinds Connector Plugin
 
 This plugin exposes blinds, shades, curtains and similar devices managed by a Connector Motor Hub [DD7002B](https://fccid.io/VYYDD7002B/User-Manual/User-manual-4082340)/[DD1554](https://fccid.io/VYY1554A00/Users-Manual/User-Manual-4750744) or compatible bridge - as well as standalone Wifi motors such as the [DT72TE, DT72TV, DM35F and DM45E](https://dooya.in/wi-fi-motors/) series - as Homekit accessories. These are typically manufactured by [Dooya](https://dooya.in/wi-fi-system/) and sold under various brand names. If your devices are controlled by the Connector+ app ([iOS](https://apps.apple.com/us/app/connector/id1344058317)/[Android](https://play.google.com/store/apps/details?id=com.smarthome.app.connector&gl=US)) or one of the branded apps from the manufacturers listed below, this plugin will make them available in Homekit.
