@@ -6,4 +6,4 @@ export const PLATFORM_NAME = 'ConnectorHub';
 /**
  * Name of the plugin as defined the package.json.
  */
-export const PLUGIN_NAME = 'homebridge-connector-hub';
+export const PLUGIN_NAME = '@linanw/homebridge-connector-hub';

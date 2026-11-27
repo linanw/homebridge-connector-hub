@@ -75,6 +75,14 @@ export class ConnectorDeviceHandler {
     return [hubTarget, this.makeTargetPositionRequest(hubTarget)];
   }
 
+  protected readMotorField(state: ReadDeviceAck, field: keyof typeof this.fields) {
+    return state.data[this.fields[field]];
+  }
+
+  protected makeStopRequest(): DeviceCmd {
+    return {[this.fields.operation]: DeviceOpCode.kStopped};
+  }
+
   // Given a hub target value, constructs a binary open/close request.
   private makeOpenCloseRequest(hubTarget: number) {
     return {

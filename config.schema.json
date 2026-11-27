@@ -63,6 +63,26 @@
       "title": "Debug Logging",
       "type": "boolean",
       "default": false
+    },
+    "matterRooms": {
+      "title": "MatterDesk room catalog",
+      "type": "array",
+      "description": "Optional stable room keys and labels. Bind each room to its Apple Home room in MatterDesk Home.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "title": "Stable room key",
+            "type": "string",
+            "required": true
+          },
+          "label": {
+            "title": "Room name",
+            "type": "string",
+            "required": true
+          }
+        }
+      }
     }
   },
   "layout": [
@@ -89,7 +109,8 @@
           "items": [
             "hubIps[]"
           ]
-        }
+        },
+        "matterRooms"
       ]
     },
     {

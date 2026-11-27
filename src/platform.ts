@@ -1,6 +1,8 @@
 /* eslint-disable indent */
 import {API, Characteristic, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig, Service} from 'homebridge';
 import {isIPv4} from 'net';
+import type {MatterAccessory} from 'homebridge';
+import {ConnectorMatter} from './matter';
 
 import {ConnectorAccessory} from './connectorAccessory';
 import {doDiscovery, identifyTdbuDevices} from './connectorhub/connector-device-discovery';
@@ -26,6 +28,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
   private readonly accessoryHandlers: ConnectorAccessory[] = [];
 
   private readonly missing = new Set<string>();
+  public readonly matter?: ConnectorMatter;
 
   constructor(
       private readonly logger: Logger,
@@ -48,6 +51,14 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
     kNetworkSettings.retryDelayMs = config.retryDelayMs;
     kNetworkSettings.refreshIntervalMs = config.refreshIntervalMs;
 
+    if (api.matter?.deviceRequirements?.WindowCovering) {
+      this.matter = new ConnectorMatter(api.matter, api.user.storagePath(), config.matterRooms);
+    }
+    this.api.on('shutdown', () => {
+      this.accessoryHandlers.forEach(handler => handler.stop());
+      this.matter?.close();
+    });
+
     // Notify the user that we have completed platform initialization.
     Log.debug('Finished initializing platform');
 
@@ -57,6 +68,10 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
       Log.debug('Finished restoring all cached accessories from disk');
       this.discoverDevices();
     });
+  }
+
+  public configureMatterAccessory(accessory: MatterAccessory) {
+    this.matter?.restore(accessory);
   }
 
   // Validate that the plugin configuration conforms to the expected format.
@@ -119,6 +134,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
 
   // Require two successful lists from the owning hub before removing an accessory.
   public reconcileHub(mac: string, ip: string, token: string, devices: string[]) {
+    this.matter?.reconcileCache(mac, devices);
     const accessories = [...this.cachedAccessories, ...this.accessoryHandlers.map(h => h.accessory)];
     for (const accessory of accessories) {
       const info = accessory.context.device as ExtendedDeviceInfo;
@@ -198,7 +214,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
 
       // Create the accessory handler for this accessory.
       Log.debug('Creating handler for accessory:', displayName);
-      this.accessoryHandlers.push(new ConnectorAccessory(this, accessory));
+      this.accessoryHandlers.push(new ConnectorAccessory(this, accessory, deviceState));
     }
   }
 
@@ -210,6 +226,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
     // Unregister the specified accessory from the plugin.
     Log.info('Removing stale accessory:', accessory.displayName);
     this.accessoryHandlers.find(h => h.accessory === accessory)?.stop();
+    this.matter?.remove(accessory.UUID);
     this.api.unregisterPlatformAccessories(
         PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     // Remove this cached or active accessory from the appropriate list.

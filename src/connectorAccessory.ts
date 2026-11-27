@@ -2,7 +2,7 @@
 /* eslint-disable indent */
 import {CharacteristicValue, PlatformAccessory, Service} from 'homebridge';
 
-import {ReadDeviceAck} from './connectorhub/connector-hub-api';
+import {DeviceCmd, ReadDeviceAck, WirelessMode} from './connectorhub/connector-hub-api';
 import {kNetworkSettings, ReadDeviceType} from './connectorhub/connector-hub-constants';
 import {ExtendedDeviceInfo, getBatteryPercent, getDeviceModel, isInvalidAck, isLowBattery, makeDeviceName} from './connectorhub/connector-hub-helpers';
 import {ConnectorDeviceHandler, ReadDeviceResponse, WriteDeviceResponse} from './connectorhub/connectorDeviceHandler';
@@ -33,11 +33,16 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
   private periodicRefreshTimer?: NodeJS.Timeout;
   private stopped = false;
   private lastGoodAt = 0;
-  private activeReadTimer: NodeJS.Timer;
+  private activeReadTimer: NodeJS.Timeout;
+  private refreshTargetAfterStop = false;
+  private measuredPosition?: number;
+  public readonly positionAware: boolean;
+  public readonly hasBattery: boolean;
 
   constructor(
       private readonly platform: ConnectorHubPlatform,
       public readonly accessory: PlatformAccessory,
+      initial: ReadDeviceAck,
   ) {
     // Initialize the superclass constructor.
     super(<ExtendedDeviceInfo>accessory.context.device, platform.config);
@@ -56,6 +61,12 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
     this.batteryService =
         this.accessory.getService(this.platform.Service.Battery) ||
         this.accessory.addService(this.platform.Service.Battery);
+
+    const initialPosition = this.readMotorField(initial, 'currentPosition');
+    this.positionAware = initial.data.wirelessMode !== WirelessMode.kUniDirectional &&
+        Number.isInteger(initialPosition) && initialPosition >= 0 && initialPosition <= 100;
+    this.hasBattery = initial.data.voltageMode !== 0 && this.readMotorField(initial, 'batteryLevel') > 0;
+    this.applyDeviceStatus(initial);
 
     // Initialize the device state and set up a periodic refresh.
     void this.poll();
@@ -104,6 +115,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
       await this.updateDeviceStatus();
     } catch (err) {
       Log.error('Device refresh failed:', [this.accessory.displayName, String(err)]);
+      this.platform.matter?.changed(this);
     }
     if (!this.stopped) {
       this.periodicRefreshTimer = setTimeout(() => this.poll(), kNetworkSettings.refreshIntervalMs);
@@ -152,24 +164,39 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
   async updateDeviceStatus() {
     // Determine whether we should perform an active or passive read, obtain the
     // latest status from the device, and reset the active read tracker.
-    let newState = <ReadDeviceResponse>(await this.client.getDeviceState(
+    const reply = <ReadDeviceResponse>(await this.client.getDeviceState(
         this.performActiveRead ? ReadDeviceType.kActive :
                                  ReadDeviceType.kPassive));
     this.performActiveRead = false;
 
-    if (this.stopped || !newState || isInvalidAck(newState)) {
+    if (this.stopped) {
+      return;
+    }
+    if (!reply || isInvalidAck(reply)) {
+      this.platform.matter?.changed(this);
       Log.debug('Periodic refresh failed:', this.accessory.displayName);
       return;
     }
+    this.applyDeviceStatus(reply);
+  }
+
+  private applyDeviceStatus(reply: ReadDeviceAck) {
     const recovering = !this.hasRecentState();
+    if (this.positionAware) {
+      const position = this.readMotorField(reply, 'currentPosition');
+      if (Number.isInteger(position) && position >= 0 && position <= 100) {
+        this.measuredPosition = position;
+      }
+    }
     this.lastState = this.currentState;
     this.lastGoodAt = Date.now();
 
     // Log a debug message showing the new device state received from the hub.
-    Log.debug(`Latest ${this.accessory.displayName} state:`, newState);
+    Log.debug(`Latest ${this.accessory.displayName} state:`, reply);
 
     // Sanitize the device state for the specific device that we are handling.
-    this.currentState = newState = this.sanitizeDeviceState(newState);
+    const newState = this.sanitizeDeviceState({...reply, data: {...reply.data}});
+    this.currentState = newState;
 
     // The first time we read the device, we update the accessory details.
     if (!this.lastState) {
@@ -179,7 +206,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
     // We extract 'lastPos' as below because lastState will be undefined on the
     // first iteration, so we wish to force an update.
     const lastPos = (this.lastState?.data.currentPosition);
-    if (recovering || newState.data.currentPosition !== lastPos) {
+    if (recovering || this.refreshTargetAfterStop || newState.data.currentPosition !== lastPos) {
       // Log a message for the user to signify that the position has changed.
       const newPos = this.toHomekitPercent(newState.data.currentPosition);
       Log.info('Updating position:', [this.accessory.displayName, newPos]);
@@ -188,6 +215,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
       // position to match the new currentPosition. Usually this is a no-op, but
       // it will keep Homekit in sync if the device is moved externally.
       this.currentTargetPos = newState.data.currentPosition;
+      this.refreshTargetAfterStop = false;
       // Push the new state of the window covering properties to Homekit.
       this.updateWindowCoveringService();
     }
@@ -200,6 +228,7 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
       Log.info('Updating battery:', [this.accessory.displayName, batteryPC]);
       this.updateBatteryService();
     }
+    this.platform.matter?.changed(this);
   }
 
   // Push the current status of the window covering properties to Homekit.
@@ -248,28 +277,48 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
     // target request appropriate to this device.
     const [hubTarget, targetReq] = this.makeTargetRequest(<number>targetVal);
 
-    // Send the targeting request in the appropriate format for this device.
-    const ack = <WriteDeviceResponse>await (() => {
-      return this.client.setDeviceState(targetReq);
-    })();
-
-    // If we didn't receive an ack, or if the ack reports an exception from the
-    // hub, or if the ack is invalid, throw a communications error to Homekit.
-    if (!ack || isInvalidAck(ack)) {
-      Log.error(
-          `Failed to set ${this.accessory.displayName} to ${targetVal}:`,
-          (ack || 'No response from hub'));
-      throw new this.platform.api.hap.HapStatusError(
-          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-    }
+    const ack = await this.writeCommand(targetReq);
 
     // Record the current targeted position, and inform Homekit.
     this.currentTargetPos = hubTarget;
+    this.refreshTargetAfterStop = false;
     this.updateWindowCoveringService();
+    this.platform.matter?.changed(this);
 
     // Log the result of the operation for the user.
     Log.info('Targeted:', [this.accessory.displayName, targetVal]);
     Log.debug('Target response:', (ack || 'None'));
+  }
+
+  private async writeCommand(command: DeviceCmd) {
+    if (this.stopped) {
+      throw new Error('Blind is no longer available');
+    }
+    const ack = await this.client.setDeviceState(command) as WriteDeviceResponse;
+    if (!ack || isInvalidAck(ack)) {
+      throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+    return ack;
+  }
+
+  public async stopMotion() {
+    await this.writeCommand(this.makeStopRequest());
+    this.refreshTargetAfterStop = true;
+    this.performActiveRead = true;
+  }
+
+  public matterState() {
+    const reachable = !!this.hasRecentState();
+    const positions = this.positionAware && this.currentState ? {
+      currentPositionLiftPercent100ths: this.measuredPosition === undefined ? null : 100 * (100 - this.toHomekitPercent(this.measuredPosition)),
+      targetPositionLiftPercent100ths: 100 * (100 - this.toHomekitPercent(this.currentTargetPos)),
+    } : {};
+    const battery = this.currentState?.data.batteryLevel;
+    const power = this.hasBattery && battery && battery > 0 ? {
+      batPercentRemaining: 2 * getBatteryPercent(battery),
+      batChargeLevel: isLowBattery(battery) ? 1 : 0,
+    } : undefined;
+    return {reachable, positions, power};
   }
 
   async getTargetPosition(): Promise<CharacteristicValue> {
