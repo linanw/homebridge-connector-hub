@@ -152,7 +152,11 @@ export class ConnectorMatter {
           // Homebridge dispatches native bridge registrations asynchronously.
           // A restored default endpoint lacks the plugin cluster until reattachment.
           const deadline = Date.now() + 5000;
-          while (!await this.matter.getAccessoryState(id, 'matterDeskPluginMetadata')) {
+          const ready = async () => {
+            const attrs = await this.matter.getAccessoryState(id, 'matterDeskPluginMetadata') as {state?: {identity?: string}}|undefined;
+            return attrs?.state?.identity === id;
+          };
+          while (!await ready()) {
             if (this.closed || Date.now() >= deadline) {
               throw new Error('Timed out waiting for the Matter blind endpoint');
             }

@@ -18,7 +18,7 @@ export async function doDiscovery(hubIp: string, platform: ConnectorHubPlatform,
         const state = await ConnectorHubClient.readDeviceState(
             device, address, list.token, platform.config.connectorKey) as ReadDeviceAck|undefined;
         if (state && !isInvalidAck(state)) {
-          await platform.registerDevice(address, state, list.token);
+          await platform.registerDevice(address, state, list.token, list.mac);
         } else {
           complete = false;
         }

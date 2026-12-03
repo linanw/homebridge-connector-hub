@@ -28,6 +28,7 @@ export interface ExtendedDeviceInfo extends DeviceInfo {
   subType: DeviceModel;
   tdbuType: TDBUType;
   hubIp: string;
+  hubMac?: string;
   hubToken: string;
 }
 

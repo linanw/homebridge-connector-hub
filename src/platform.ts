@@ -160,7 +160,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
    * "duplicate UUID" errors.
    */
   public async registerDevice(
-      hubIp: string, deviceState: ReadDeviceAck, hubToken: string) {
+      hubIp: string, deviceState: ReadDeviceAck, hubToken: string, hubMac?: string) {
     // Output the discovered device if we're in debug mode.
     Log.debug('Discovered device:', deviceState);
 
@@ -177,6 +177,7 @@ export class ConnectorHubPlatform implements DynamicPlatformPlugin {
         subType: deviceState.data.type,
         tdbuType: tdbuType,
         hubIp: hubIp,
+        hubMac: hubMac,
         hubToken: hubToken,
       };
 

@@ -99,7 +99,7 @@ jobs:
           done
           exit 1
 
-  release:
+  verify-public-install:
     needs: [verify, publish]
     runs-on: ubuntu-latest
     permissions:
@@ -119,15 +119,33 @@ jobs:
           install_dir=$(mktemp -d)
           npm install --prefix "$install_dir" --cache "$install_dir/cache" --no-audit --no-fund "@linanw/homebridge-connector-hub@$VERSION"
           test "$(jq -r .version "$install_dir/node_modules/@linanw/homebridge-connector-hub/package.json")" = "$VERSION"
-      - name: Record the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.verify.outputs.version }}
-          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+
+  github-release:
+    needs: verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INTEGRITY: ${{ needs.verify.outputs.integrity }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tested-package
+      - name: Attach the verified archive to the public GitHub release
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
-          flags=()
-          if [[ "$DIST_TAG" = beta ]]; then flags+=(--prerelease); fi
-          notes="docs/releases/$VERSION.md"
-          if [[ -f "$notes" ]]; then flags+=(--notes-file "$notes"); else flags+=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" --repo "$GITHUB_REPOSITORY"
+          archive="linanw-homebridge-connector-hub-${GITHUB_REF_NAME#v}.tgz"
+          test "sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" = "$INTEGRITY"
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            flags=()
+            if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$archive"; then
+            mkdir existing
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --dir existing
+            cmp "$archive" "existing/$archive"
+          else
+            gh release upload "$GITHUB_REF_NAME" "$archive" --repo "$GITHUB_REPOSITORY"
+          fi
