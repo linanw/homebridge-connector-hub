@@ -207,9 +207,9 @@ export class ConnectorAccessory extends ConnectorDeviceHandler {
     // first iteration, so we wish to force an update.
     const lastPos = (this.lastState?.data.currentPosition);
     if (recovering || this.refreshTargetAfterStop || newState.data.currentPosition !== lastPos) {
-      // Log a message for the user to signify that the position has changed.
+      // Record the reported position when debug logging is enabled.
       const newPos = this.toHomekitPercent(newState.data.currentPosition);
-      Log.info('Updating position:', [this.accessory.displayName, newPos]);
+      Log.debug('Updating position:', [this.accessory.displayName, newPos]);
 
       // The hub updates only after completing each movement. Update the target
       // position to match the new currentPosition. Usually this is a no-op, but

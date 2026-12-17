@@ -62,7 +62,8 @@ def smoke(stage, tarball, baseline):
     plugins = stage / 'plugins'
     home.mkdir()
     plugins.mkdir()
-    (home / 'config.json').write_text(json.dumps({
+    config_path = home / 'config.json'
+    config_path.write_text(json.dumps({
         'bridge': {'name': 'Connector Test', 'username': '0E:11:22:31:4A:9A', 'bind': ['lo'],
                    'port': free_port(socket.SOCK_STREAM), 'pin': '111-22-333',
                    'matter': {'enabled': True, 'port': free_port(socket.SOCK_DGRAM)}},
@@ -135,11 +136,17 @@ def smoke(stage, tarball, baseline):
     upgrade = boot('upgrade', ready)
     scoped = {uid: PLUGIN for uid in original}
     assert 'being transformed!' in upgrade and hap() == scoped
+    assert 'Updating position:' not in upgrade
     numbers = matter(original)
 
+    config = json.loads(config_path.read_text())
+    config['platforms'][0]['enableDebugLog'] = True
+    config_path.write_text(json.dumps(config))
     POSITION[0] = 65
     restart = boot('restart', ready)
     assert 'Loading accessory from cache:' in restart
+    position_logs = [line for line in restart.splitlines() if 'Updating position:' in line]
+    assert len(position_logs) >= 4 and all('[DEBUG]' in line for line in position_logs)
     assert hap() == scoped and matter(original) == numbers, 'endpoint number changed across restart'
     for failure in ['Matter blind update failed', 'MatterDesk metadata update failed', 'Failed to register Matter accessory']:
         assert failure not in upgrade + restart, failure
